@@ -1,4 +1,5 @@
 import json
+import logging
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import parse_qs, urlparse
@@ -29,6 +30,7 @@ from adult_sub_monitor.sites.manyvids import (
     _format_iso_duration,
     _normalize_tag,
     _parse_store_page,
+    full_scan_allowed_shortfall,
 )
 from tests.sites.manyvids_payload import build_store_html, video_spec
 
@@ -910,13 +912,99 @@ async def test_full_scan_empty_page_before_last_page_is_an_error() -> None:
 
 @pytest.mark.asyncio
 async def test_full_scan_count_mismatch_is_an_error() -> None:
+    # A 3-video store tolerates a shortfall of 1, so 1 of 3 is still too few.
     site = _site()
-    payload = build_store_html([video_spec("1"), video_spec("2")], regular_total=3)
+    payload = build_store_html([video_spec("1")], regular_total=3)
     with (
         patch.object(site, "_load_page", new=AsyncMock(return_value=payload)),
-        pytest.raises(ScraperError, match="Full scan incomplete: 2 of 3"),
+        pytest.raises(ScraperError, match="Full scan incomplete: 1 of 3"),
     ):
         await site._scrape_creator(AsyncMock(), _creator(), set(), full_scan=True)
+
+
+def _single_page_store(found: int, expected: int) -> str:
+    return build_store_html(
+        [video_spec(str(i)) for i in range(1, found + 1)],
+        regular_total=expected,
+        regular_first=max(expected, found, 1),
+    )
+
+
+@pytest.mark.parametrize(
+    ("expected", "allowed"),
+    [(0, 1), (3, 1), (10, 1), (199, 1), (250, 2), (1010, 10), (5000, 50)],
+)
+def test_full_scan_allowed_shortfall(expected: int, allowed: int) -> None:
+    assert full_scan_allowed_shortfall(expected) == allowed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("found", "expected", "accepted"),
+    [
+        (250, 250, True),
+        (249, 250, True),
+        (248, 250, True),
+        (247, 250, False),
+        (9, 10, True),
+        (8, 10, False),
+        (1000, 1010, True),
+        (999, 1010, False),
+        (11, 10, False),
+    ],
+)
+async def test_full_scan_count_tolerance_boundaries(
+    found: int, expected: int, accepted: bool
+) -> None:
+    site = _site()
+    load = AsyncMock(return_value=_single_page_store(found, expected))
+    with patch.object(site, "_load_page", load):
+        if accepted:
+            result = await site._scrape_creator(
+                AsyncMock(), _creator(), set(), full_scan=True
+            )
+            assert len(result.videos) == found
+            assert result.error is None
+        else:
+            with pytest.raises(
+                ScraperError, match=f"Full scan incomplete: {found} of {expected}"
+            ):
+                await site._scrape_creator(
+                    AsyncMock(), _creator(), set(), full_scan=True
+                )
+
+
+@pytest.mark.asyncio
+async def test_full_scan_shortfall_logs_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    site = _site()
+    load = AsyncMock(return_value=_single_page_store(249, 250))
+    with (
+        patch.object(site, "_load_page", load),
+        caplog.at_level(logging.WARNING, logger="adult_sub_monitor.sites.manyvids"),
+    ):
+        await site._scrape_creator(AsyncMock(), _creator(), set(), full_scan=True)
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert "creator_slug" in message
+    assert "found 249 of 250" in message
+    assert "shortfall 1" in message
+
+
+@pytest.mark.asyncio
+async def test_full_scan_exact_match_logs_no_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    site = _site()
+    load = AsyncMock(return_value=_single_page_store(250, 250))
+    with (
+        patch.object(site, "_load_page", load),
+        caplog.at_level(logging.WARNING, logger="adult_sub_monitor.sites.manyvids"),
+    ):
+        await site._scrape_creator(AsyncMock(), _creator(), set(), full_scan=True)
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
 
 
 @pytest.mark.asyncio
