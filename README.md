@@ -124,6 +124,41 @@ Start the new image and check for the `Database migrated to schema v2` log
 line, then run the read-only verification queries in
 [`docs/DESIGN.md`](docs/DESIGN.md#price-tracking-manyvids).
 
+## Silent ManyVids backfill
+
+Older releases of the ManyVids scraper often read only page 1 of a store,
+so older catalog videos were never stored and the 72-hour price re-scans skip
+them (a re-scan only updates rows that already exist). The backfill command
+stores those videos once, with their prices and a first price observation,
+**without sending or queueing any Discord notification**:
+
+```sh
+# Report per-creator counts only; writes nothing
+docker exec adult-sub-monitor python -m adult_sub_monitor.backfill --dry-run
+# Backfill every configured ManyVids creator
+docker exec adult-sub-monitor python -m adult_sub_monitor.backfill
+# Backfill one creator (its creator_name or creator_id)
+docker exec adult-sub-monitor python -m adult_sub_monitor.backfill --creator some_creator
+```
+
+Run it alongside the running service, as the image's `monitor` user (the
+default for `docker exec`); no restart is needed. Back up the database first
+with `sqlite3 /data/db/monitor.db ".backup '/data/db/monitor.db.pre-backfill'"`
+or equivalent.
+
+Each creator gets one full store scan with the price refresh's pacing, retries
+and count tolerance; a creator whose scan fails or is incomplete gets nothing
+written. Videos newer than the creator's newest stored video are left for the
+normal check, so a fresh upload is still notified. Tags and descriptions are
+not fetched: they only feed notifications. The run stops at the first failed
+creator (pass `--keep-going` to continue) and exits non-zero if any creator
+failed or was not attempted. Each creator logs `found`, `already_stored`,
+`inserted` (`would_insert` in a dry run) and `skipped`. Videos beyond the
+regular grid's pages, which the store pages cannot reach, are not backfilled.
+Use it once after upgrading from a release that missed older videos, or after
+adding a creator whose existing catalog you want price-tracked without
+notifications.
+
 ## Make Targets
 
 | Target | Description |
