@@ -25,6 +25,9 @@ Dockerized Python service that monitors subscription and public creator video si
    docker compose up
    ```
 
+The Compose service enables Docker's init process so orphaned Chromium child
+processes are reaped when one-off maintenance commands exit.
+
 ## Data storage and database migration
 
 The SQLite database defaults to `/data/db/monitor.db`. The Docker Compose file
