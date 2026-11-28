@@ -301,65 +301,93 @@ class Database:  # pylint: disable=too-many-instance-attributes
                 archived += 1
         return len(groups), archived
 
-    async def mark_seen(self, item: Item) -> bool:
+    def _insert_seen_item(self, item: Item) -> bool:
+        """Insert one seen item without committing; return whether it was new.
+
+        A priced item also gets its first price_observations row. The insert
+        ignores an existing (site_name, item_id) or (site_name, video_id).
+        """
         is_priced = item.pricing_model == "per_video"
         first_price = item.price_cents if is_priced else None
         current_price = item.price_cents if is_priced else None
         list_price = item.list_price_cents if is_priced else None
-        try:
-            cursor = self.conn.execute(
-                """INSERT OR IGNORE INTO seen_items (
-                    site_name, item_id, title, url, thumbnail_url, performers, tags,
-                    duration, price, video_type, creator, description, video_id,
-                    pricing_model, first_price_cents, current_price_cents,
-                    list_price_cents, price_checked_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                    CASE WHEN ? = 'per_video' AND ? IS NOT NULL
-                    THEN CURRENT_TIMESTAMP END)""",
+        cursor = self.conn.execute(
+            """INSERT OR IGNORE INTO seen_items (
+                site_name, item_id, title, url, thumbnail_url, performers, tags,
+                duration, price, video_type, creator, description, video_id,
+                pricing_model, first_price_cents, current_price_cents,
+                list_price_cents, price_checked_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                CASE WHEN ? = 'per_video' AND ? IS NOT NULL
+                THEN CURRENT_TIMESTAMP END)""",
+            (
+                item.site_name,
+                item.item_id,
+                item.title,
+                str(item.url),
+                str(item.thumbnail_url) if item.thumbnail_url is not None else None,
+                json.dumps(item.performers),
+                json.dumps(item.tags),
+                item.duration,
+                item.price,
+                item.video_type,
+                item.creator,
+                item.description,
+                item.video_id,
+                item.pricing_model,
+                first_price,
+                current_price,
+                list_price,
+                item.pricing_model,
+                item.price_cents,
+            ),
+        )
+        inserted = cursor.rowcount == 1
+        if (
+            inserted
+            and is_priced
+            and item.video_id is not None
+            and item.price_cents is not None
+        ):
+            self.conn.execute(
+                "INSERT INTO price_observations "
+                "(site_name, video_id, price_cents, list_price_cents) "
+                "VALUES (?, ?, ?, ?)",
                 (
                     item.site_name,
-                    item.item_id,
-                    item.title,
-                    str(item.url),
-                    str(item.thumbnail_url) if item.thumbnail_url is not None else None,
-                    json.dumps(item.performers),
-                    json.dumps(item.tags),
-                    item.duration,
-                    item.price,
-                    item.video_type,
-                    item.creator,
-                    item.description,
                     item.video_id,
-                    item.pricing_model,
-                    first_price,
-                    current_price,
-                    list_price,
-                    item.pricing_model,
                     item.price_cents,
+                    item.list_price_cents,
                 ),
             )
-            if (
-                cursor.rowcount == 1
-                and is_priced
-                and item.video_id is not None
-                and item.price_cents is not None
-            ):
-                self.conn.execute(
-                    "INSERT INTO price_observations "
-                    "(site_name, video_id, price_cents, list_price_cents) "
-                    "VALUES (?, ?, ?, ?)",
-                    (
-                        item.site_name,
-                        item.video_id,
-                        item.price_cents,
-                        item.list_price_cents,
-                    ),
-                )
+        return inserted
+
+    async def mark_seen(self, item: Item) -> bool:
+        try:
+            inserted = self._insert_seen_item(item)
             self.conn.commit()
         except Exception:
             self.conn.rollback()
             raise
-        return cursor.rowcount == 1
+        return inserted
+
+    async def insert_backfilled_items(self, items: Sequence[Item]) -> int:
+        """Store items as already handled, in one transaction; return inserts.
+
+        Used by the silent backfill. No failed_notifications row is written,
+        so the retry loop never picks these rows up, and notified_at stays
+        NULL because no notification was sent (the same state as an item
+        stored while notifications were disabled).
+        """
+        inserted = 0
+        try:
+            for item in items:
+                inserted += self._insert_seen_item(item)
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return inserted
 
     async def record_failed_notification(self, item: Item, error: str) -> None:
         cursor = self.conn.execute(

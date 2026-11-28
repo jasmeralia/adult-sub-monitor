@@ -112,6 +112,19 @@ class CreatorResult:
     error: str | None = None
 
 
+@dataclass(frozen=True)
+class BackfillSummary:
+    """Per-creator outcome of a silent backfill run."""
+
+    creator_name: str
+    found: int = 0
+    already_stored: int = 0
+    new: int = 0
+    inserted: int = 0
+    skipped: int = 0
+    error: str | None = None
+
+
 class ScraperError(Exception):
     pass
 
@@ -457,6 +470,34 @@ def _reached_known_videos(videos: list[VideoData], known_ids: set[str]) -> bool:
     )
 
 
+def _split_backfill_candidates(
+    videos: list[VideoData], known_ids: set[str]
+) -> tuple[list[VideoData], list[VideoData]]:
+    """Split a full scan into (unstored older videos, videos to leave alone).
+
+    Store pages are newest first, per connection (regular and mobile). A video
+    listed before the newest stored video of its connection is a new upload
+    the normal check has not reached yet: leave it so that check still
+    notifies it. A connection with no stored video at all has no such anchor,
+    so all of it is left alone too. Known videos are in neither list.
+    """
+    by_type: dict[str, list[VideoData]] = {}
+    for video in videos:
+        by_type.setdefault(video.video_type, []).append(video)
+    candidates: list[VideoData] = []
+    skipped: list[VideoData] = []
+    for ordered in by_type.values():
+        anchor = next(
+            (i for i, video in enumerate(ordered) if video.video_id in known_ids),
+            len(ordered),
+        )
+        skipped.extend(ordered[:anchor])
+        candidates.extend(
+            video for video in ordered[anchor:] if video.video_id not in known_ids
+        )
+    return candidates, skipped
+
+
 def _build_page_url(creator_id: str, creator_name: str, page: int) -> str:
     base = f"{BASE_URL}/Profile/{creator_id}/{creator_name}/Store/Videos"
     params = {"sort": "newest"}
@@ -563,6 +604,81 @@ class ManyVidsSite(BaseSite):
             skipped,
         )
 
+    async def backfill_unstored(
+        self, page: Page, db: Database, *, dry_run: bool = False
+    ) -> BackfillSummary:
+        """Store older store videos missing from seen_items, without notifying.
+
+        Runs one full scan (the price refresh's path, with its pacing, retries
+        and count-gap tolerance) and writes nothing unless that scan is
+        complete. Tags and descriptions are not fetched: they only feed
+        Discord embeds and the blocked-keyword filter, and these rows are
+        never notified.
+        """
+        creator = self.creator
+        result = await self.scrape_creator_with_retry(
+            page, creator, set(), full_scan=True
+        )
+        if result.error:
+            logger.error(
+                "Creator %s: backfill scan failed; nothing written: %s",
+                creator.creator_name,
+                result.error,
+            )
+            return BackfillSummary(creator.creator_name, error=result.error)
+        # Read after the scan so rows the running app stored meanwhile count.
+        known_ids = await db.get_known_video_ids(self.display_name)
+        candidates, skipped = _split_backfill_candidates(result.videos, known_ids)
+        items = [self._video_to_item(video) for video in candidates]
+        inserted = 0
+        if not dry_run:
+            inserted = await db.insert_backfilled_items(items)
+        written = len(items) if dry_run else inserted
+        summary = BackfillSummary(
+            creator_name=creator.creator_name,
+            found=len(result.videos),
+            already_stored=len(result.videos) - len(skipped) - written,
+            new=len(items),
+            inserted=inserted,
+            skipped=len(skipped),
+        )
+        logger.info(
+            "Creator %s: backfill%s found=%s already_stored=%s %s=%s skipped=%s",
+            creator.creator_name,
+            " (DRY_RUN)" if dry_run else "",
+            summary.found,
+            summary.already_stored,
+            "would_insert" if dry_run else "inserted",
+            written,
+            summary.skipped,
+        )
+        return summary
+
+    def _video_to_item(
+        self,
+        video: VideoData,
+        tags: list[str] | None = None,
+        description: str | None = None,
+    ) -> Item:
+        creator = self.creator
+        return Item(
+            site_name=self.display_name,
+            item_id=video.url,
+            title=video.title,
+            url=video.url,
+            thumbnail_url=video.thumbnail_url,
+            tags=tags or [],
+            description=description,
+            duration=video.duration,
+            price=video.price_regular,
+            video_type=video.video_type,
+            creator=creator.display_name or creator.creator_name,
+            video_id=video.video_id,
+            pricing_model="per_video",
+            price_cents=video.price_cents,
+            list_price_cents=video.list_price_cents,
+        )
+
     async def get_latest_items(
         self, page: Page, db: Database | None = None
     ) -> list[Item]:
@@ -578,30 +694,11 @@ class ManyVidsSite(BaseSite):
             )
             return items
 
-        creator_name = creator.display_name or creator.creator_name
         for video in result.videos:
             if video.video_id in known_ids:
                 continue
             tags, description = await self._fetch_video_details(page, video.url)
-            items.append(
-                Item(
-                    site_name=self.display_name,
-                    item_id=video.url,
-                    title=video.title,
-                    url=video.url,
-                    thumbnail_url=video.thumbnail_url,
-                    tags=tags,
-                    description=description,
-                    duration=video.duration,
-                    price=video.price_regular,
-                    video_type=video.video_type,
-                    creator=creator_name,
-                    video_id=video.video_id,
-                    pricing_model="per_video",
-                    price_cents=video.price_cents,
-                    list_price_cents=video.list_price_cents,
-                )
-            )
+            items.append(self._video_to_item(video, tags, description))
 
         return items
 

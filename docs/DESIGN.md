@@ -81,6 +81,7 @@ adult-sub-monitor/
 │       ├── __init__.py
 │       ├── __main__.py           # Entry point
 │       ├── main.py               # Scheduler / orchestrator
+│       ├── backfill.py           # One-off silent ManyVids backfill command
 │       ├── browser.py            # Playwright session manager
 │       ├── db.py                 # SQLite layer
 │       ├── discord.py            # Webhook notifier
@@ -103,6 +104,7 @@ adult-sub-monitor/
 │   ├── test_config.py
 │   ├── test_browser.py
 │   ├── test_main.py
+│   ├── test_backfill.py
 │   ├── test_pricing.py
 │   └── sites/
 │       ├── __init__.py
@@ -511,6 +513,42 @@ expected and shortfall counts. The rule is `full_scan_allowed_shortfall()` in
 Videos
 seen in a refresh without a `seen_items` row are ignored; only the normal check
 cycle ingests and notifies new videos.
+
+### Silent ManyVids backfill
+
+`python -m adult_sub_monitor.backfill` (`backfill.py`) is a one-off maintenance
+command for older catalog videos that were never stored (older releases
+often read only page 1). It runs in the app's container next to the running
+service and does not need a restart; SQLite WAL mode lets both processes write.
+Options: `--creator NAME` (a configured `creator_name` or `creator_id`),
+`--dry-run` (also `DRY_RUN=1`) and `--keep-going`.
+
+For each selected creator, `ManyVidsSite.backfill_unstored()`:
+
+1. runs `scrape_creator_with_retry(..., full_scan=True)`, the price refresh's
+   path, with its page and creator delays, retries, backoff and count-gap
+   tolerance. On an error it writes nothing;
+2. reads the stored `video_id`s after the scan, so rows the running service
+   stored meanwhile count as already stored;
+3. per connection (regular, mobile), leaves alone every video listed before the
+   newest stored video (a new upload the normal check will still notify), and
+   the whole connection if none of it is stored. These count as `skipped`;
+4. inserts the rest with `Database.insert_backfilled_items()` in one
+   transaction. Each row is what a normal insert writes (`pricing_model`
+   `per_video`, first, current and list prices, `price_checked_at`, and a first
+   `price_observations` row), with empty tags and no description: those come
+   from per-video page loads and only feed Discord embeds and the
+   blocked-keyword filter. `INSERT OR IGNORE` against the
+   `(site_name, video_id)` unique index dedupes on the numeric video ID.
+
+Backfilled rows are already handled: no `failed_notifications` row is written,
+so the retry loop never sees them, and `notified_at` stays NULL because nothing
+was sent, the same state as a row stored while notifications were disabled.
+The run waits `delay_between_creators_*` between creators, stops at the first
+failed creator unless `--keep-going` is set, logs per-creator and total
+`found`, `already_stored`, `inserted`/`would_insert` and `skipped` counts, and
+exits 1 if any creator failed or was not attempted. Mobile videos beyond the
+regular grid's pages are out of reach and are not backfilled.
 
 ### Sale state for consumers
 
