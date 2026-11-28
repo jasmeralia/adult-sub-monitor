@@ -62,6 +62,8 @@ Never commit `.env`. Never log credentials. Use the environment variable pattern
 
 Bump the `VERSION` file, merge to `master`, and let CI handle tagging and Docker image push.
 
+`VERSION` is the release source of truth, but `pyproject.toml` also records the package version as a static `version` field. Every bump to `VERSION` must also update `version` under `[project]` in `pyproject.toml` to the same value, in the same commit. `tests/test_version.py` enforces this: `make test` (and CI) fails with a message naming both values when they differ. `uv.lock` is gitignored and untracked, so it needs no update.
+
 ## 10. Branch/PR conventions
 
 Create feature branches off `master`. Use squash merge. There are 0 required reviewers, but CI must pass and conversation resolution is required before merge.

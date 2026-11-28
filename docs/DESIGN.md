@@ -1098,7 +1098,8 @@ Sections:
    loader, add tests, update sites table in README)
 7. **Testing** — no real Playwright; all browser interaction mocked
 8. **Secrets** — never commit `.env`, never log credentials, env-var pattern
-9. **Release process** — bump `VERSION`, merge to master, CI handles the rest
+9. **Release process** — bump `VERSION` (and `pyproject.toml`'s `version` to
+   match, enforced by `tests/test_version.py`), merge to master, CI handles the rest
 10. **Branch / PR conventions** — feature branches, squash merge, 0 reviewers
     but CI must pass
 
