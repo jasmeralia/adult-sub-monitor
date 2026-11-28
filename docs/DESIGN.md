@@ -495,11 +495,20 @@ not trigger an extra re-scan. Set `RUN_ONCE=1` and `RUN_PRICE_REFRESH=1` to run
 one refresh after normal checks.
 
 A full scan records nothing if any page fails, returns 404 or has no videos
-before the last expected page, or if the unique video count does not match page
-1's expected total: the regular `totalCount` plus the mobile videos reachable
-within those pages, `min(mobile totalCount, pages * 14)`. Mobile videos beyond
-the regular grid's pages cannot be reached and so are not price-tracked. The
-error is saved in `price_refresh_state`. Videos
+before the last expected page, or if the unique video count is outside the
+allowed range around page 1's expected total. The expected total is the regular
+`totalCount` plus the mobile videos reachable within those pages,
+`min(mobile totalCount, pages * 14)`. Mobile videos beyond the regular grid's
+pages cannot be reached and so are not price-tracked.
+
+A store's `totalCount` can include a video it does not list (seen live: 250
+counted, 249 listed), so the scan is complete when it finds at least
+`expected - max(1, floor(expected * 1%))` unique videos: 249 of 250 or 9 of 10
+pass, while 8 of 10 or 999 of 1010 fail. Finding more than expected is still an
+error. A scan accepted with a shortfall logs a WARNING with the creator, found,
+expected and shortfall counts. The rule is `full_scan_allowed_shortfall()` in
+`sites/manyvids.py`. A failed scan's error is saved in `price_refresh_state`.
+Videos
 seen in a refresh without a `seen_items` row are ignored; only the normal check
 cycle ingests and notifies new videos.
 

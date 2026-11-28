@@ -52,6 +52,8 @@ _ISO_DURATION = re.compile(
 )
 _CLOCK_DURATION = re.compile(r"^\d{1,2}(?::\d{2}){1,2}$")
 _MAX_STORE_PAGES = 200
+FULL_SCAN_MIN_ALLOWED_SHORTFALL = 1
+FULL_SCAN_ALLOWED_SHORTFALL_PERCENT = 1
 DEBUG_DUMP_ENV = "MANYVIDS_DEBUG_DUMP_DIR"
 
 
@@ -411,6 +413,34 @@ def _parse_store_page(  # pylint: disable=too-many-locals,too-many-branches,too-
     )
 
 
+def full_scan_allowed_shortfall(expected: int) -> int:
+    """Videos a full scan may miss and still count as complete.
+
+    A store's totalCount can include a video it does not list (seen live:
+    250 counted, 249 listed), so allow max(1, floor(1% of expected)).
+    """
+    return max(
+        FULL_SCAN_MIN_ALLOWED_SHORTFALL,
+        expected * FULL_SCAN_ALLOWED_SHORTFALL_PERCENT // 100,
+    )
+
+
+def _check_full_scan_complete(creator_name: str, found: int, expected: int) -> None:
+    """Raise ScraperError unless a full scan found enough unique videos."""
+    shortfall = expected - found
+    if found > expected or shortfall > full_scan_allowed_shortfall(expected):
+        raise ScraperError(f"Full scan incomplete: {found} of {expected} videos")
+    if shortfall > 0:
+        logger.warning(
+            "Creator %s: full scan accepted with a shortfall: "
+            "found %s of %s videos (shortfall %s)",
+            creator_name,
+            found,
+            expected,
+            shortfall,
+        )
+
+
 def _reached_known_videos(videos: list[VideoData], known_ids: set[str]) -> bool:
     """Whether newest-first pagination has caught up with stored videos.
 
@@ -703,9 +733,9 @@ class ManyVidsSite(BaseSite):
             if video.video_id not in seen_ids:
                 seen_ids.add(video.video_id)
                 unique_videos.append(video)
-        if full_scan and len(unique_videos) != expected_total:
-            raise ScraperError(
-                f"Full scan incomplete: {len(unique_videos)} of {expected_total} videos"
+        if full_scan:
+            _check_full_scan_complete(
+                creator.creator_name, len(unique_videos), expected_total
             )
         logger.info(
             "Creator %s: scraped %s unique videos across %s pages%s",

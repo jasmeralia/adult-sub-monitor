@@ -91,6 +91,13 @@ first scans are staggered after startup, page loads use the configured page
 delays, and creators are paced using `delay_between_creators_min` and
 `delay_between_creators_max`.
 
+A re-scan records prices only when it is complete. Every page must load, and
+the number of unique videos found must be at least the store's expected total
+minus `max(1, floor(1%))`. A store's total can count a video it does not list,
+so 249 of 250 passes (with a WARNING in the log) but 8 of 10 does not, and
+finding more than expected is an error. Failed re-scans write nothing and are
+retried at the next interval.
+
 The `manyvids` config block supports:
 
 | Key | Default | Purpose |
