@@ -18,7 +18,8 @@ from adult_sub_monitor.pricing import (
 )
 
 logger = logging.getLogger(__name__)
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+V2_SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,7 @@ class Database:  # pylint: disable=too-many-instance-attributes
         self._ensure_seen_item_metadata_columns()
         self.conn.commit()
         self.last_migration_summary = self._migrate_to_v2()
+        self._migrate_to_v3()
 
     def _ensure_seen_item_metadata_columns(self) -> None:
         existing_columns = {
@@ -113,7 +115,7 @@ class Database:  # pylint: disable=too-many-instance-attributes
 
     def _migrate_to_v2(self) -> MigrationSummary | None:
         version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-        if version >= SCHEMA_VERSION:
+        if version >= V2_SCHEMA_VERSION:
             return None
         self.conn.execute("BEGIN IMMEDIATE")
         try:
@@ -125,7 +127,7 @@ class Database:  # pylint: disable=too-many-instance-attributes
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_seen_items_site_video "
                 "ON seen_items (site_name, video_id) WHERE video_id IS NOT NULL"
             )
-            self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self.conn.execute(f"PRAGMA user_version = {V2_SCHEMA_VERSION}")
             self.conn.execute(
                 "INSERT OR IGNORE INTO schema_version (version) VALUES (2)"
             )
@@ -153,8 +155,49 @@ class Database:  # pylint: disable=too-many-instance-attributes
         except Exception:
             self.conn.rollback()
             raise
-        logger.info("Database migrated to schema v%s: %s", SCHEMA_VERSION, summary)
+        logger.info("Database migrated to schema v%s: %s", V2_SCHEMA_VERSION, summary)
         return summary
+
+    def _migrate_to_v3(self) -> None:
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version >= SCHEMA_VERSION:
+            return
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            name_pairs = (
+                ("angels_love", "angels.love"),
+                ("ultrafilms", "ultrafilms.com"),
+                ("wowgirls", "wowgirls.com"),
+            )
+            for key_name, display_name in name_pairs:
+                self.conn.execute(
+                    """UPDATE failed_notifications
+                    SET site_name = ?
+                    WHERE site_name = ? AND EXISTS (
+                        SELECT 1 FROM seen_items AS display_item
+                        WHERE display_item.site_name = ?
+                            AND display_item.item_id = failed_notifications.item_id
+                    )""",
+                    (display_name, key_name, display_name),
+                )
+                self.conn.execute(
+                    """DELETE FROM seen_items AS key_item
+                    WHERE key_item.site_name = ? AND EXISTS (
+                        SELECT 1 FROM seen_items AS display_item
+                        WHERE display_item.site_name = ?
+                            AND display_item.item_id = key_item.item_id
+                    )""",
+                    (key_name, display_name),
+                )
+            self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self.conn.execute(
+                "INSERT OR IGNORE INTO schema_version (version) VALUES (3)"
+            )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        logger.info("Database migrated to schema v%s", SCHEMA_VERSION)
 
     def _add_v2_columns_and_tables(self) -> None:
         existing = {

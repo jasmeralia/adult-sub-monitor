@@ -268,11 +268,11 @@ def _create_v1_database(path: Path, rows: list[tuple]) -> None:
     conn.close()
 
 
-def test_fresh_database_is_schema_v2(db: Database) -> None:
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 2
+def test_fresh_database_is_schema_v3(db: Database) -> None:
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 3
     assert {
         row[0] for row in db.conn.execute("SELECT version FROM schema_version")
-    } == {1, 2}
+    } == {1, 2, 3}
     columns = {row[1] for row in db.conn.execute("PRAGMA table_info(seen_items)")}
     assert {
         "video_id",
@@ -467,7 +467,7 @@ def test_migration_v2_is_idempotent_on_reopen(tmp_path: Path) -> None:
         ).fetchall()
         == first_columns
     )
-    assert reopened.conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert reopened.conn.execute("PRAGMA user_version").fetchone()[0] == 3
     reopened.conn.close()
 
 
@@ -490,8 +490,76 @@ def test_migration_v2_rolls_back_on_failure(tmp_path: Path) -> None:
     }
     conn.close()
     migrated = Database(path)
-    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 3
     migrated.conn.close()
+
+
+def test_migration_v3_removes_only_duplicate_key_named_rows(tmp_path: Path) -> None:
+    path = tmp_path / "site_names.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+        INSERT INTO schema_version VALUES (1), (2);
+        CREATE TABLE seen_items (
+            site_name TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            url TEXT NOT NULL,
+            first_seen_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            notified_at TIMESTAMP,
+            PRIMARY KEY (site_name, item_id)
+        );
+        CREATE TABLE failed_notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            site_name TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            attempt_count INTEGER NOT NULL DEFAULT 1,
+            last_error TEXT,
+            last_attempted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (site_name, item_id) REFERENCES seen_items(site_name, item_id)
+        );
+        PRAGMA user_version = 2;
+        """
+    )
+    conn.executemany(
+        "INSERT INTO seen_items (site_name, item_id, title, url) VALUES (?, ?, ?, ?)",
+        [
+            ("angels_love", "duplicate", "key", "https://example.test/duplicate"),
+            ("angels.love", "duplicate", "display", "https://example.test/duplicate"),
+            ("ultrafilms", "duplicate-2", "key", "https://example.test/2"),
+            ("ultrafilms.com", "duplicate-2", "display", "https://example.test/2"),
+            ("wowgirls", "orphan", "key", "https://example.test/orphan"),
+        ],
+    )
+    conn.execute(
+        "INSERT INTO failed_notifications (site_name, item_id) VALUES (?, ?)",
+        ("angels_love", "duplicate"),
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database(path)
+    remaining = db.conn.execute(
+        "SELECT site_name, item_id FROM seen_items ORDER BY site_name, item_id"
+    ).fetchall()
+    failed = db.conn.execute(
+        "SELECT site_name, item_id FROM failed_notifications"
+    ).fetchall()
+    assert remaining == [
+        ("angels.love", "duplicate"),
+        ("ultrafilms.com", "duplicate-2"),
+        ("wowgirls", "orphan"),
+    ]
+    assert failed == [("angels.love", "duplicate")]
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    versions = {row[0] for row in db.conn.execute("SELECT version FROM schema_version")}
+    assert versions == {
+        1,
+        2,
+        3,
+    }
+    db.conn.close()
 
 
 @pytest.mark.asyncio

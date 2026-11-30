@@ -116,16 +116,23 @@ is a price drop, then a price below first seen is a historical low. See
 [`docs/DESIGN.md`](docs/DESIGN.md#price-tracking-manyvids) for the rules and
 reference SQL.
 
-Before upgrading to schema v2, stop the service and back up the database outside
+Before upgrading to schema v2 or v3, stop the service and back up the database outside
 `data/db/`:
 
 ```sh
 sqlite3 data/db/monitor.db ".backup '/some/other/dir/monitor.db.pre-v2'"
 ```
 
-Start the new image and check for the `Database migrated to schema v2` log
-line, then run the read-only verification queries in
+Start the new image and check for the `Database migrated to schema v2` log line
+when upgrading from v1, or `Database migrated to schema v3` when upgrading from
+v2. Then run the read-only verification queries in
 [`docs/DESIGN.md`](docs/DESIGN.md#price-tracking-manyvids).
+
+Schema v3 removes duplicate `seen_items` rows that used the configured site key
+instead of the display name when an identical display-named row exists. It also
+updates any matching failed-notification references before deleting the duplicate.
+Rows without a display-named twin are retained. The migration runs automatically
+when the service starts.
 
 ## Silent ManyVids backfill
 
