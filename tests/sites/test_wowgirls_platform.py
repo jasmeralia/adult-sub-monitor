@@ -163,7 +163,9 @@ async def test_get_latest_items_absolute_thumbnail() -> None:
     items = await site.get_latest_items(page)
 
     assert items[0].thumbnail_url is not None
-    assert "wowgirls.com" in str(items[0].thumbnail_url)
+    assert str(items[0].thumbnail_url) == (
+        "https://content-cdn.wowgirls.com/abc123/icon.jpg"
+    )
 
 
 @pytest.mark.asyncio
