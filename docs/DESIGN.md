@@ -302,6 +302,7 @@ CREATE TABLE seen_items (
     current_price_cents INTEGER,
     list_price_cents INTEGER,
     price_checked_at TIMESTAMP,
+    last_scanned_at TIMESTAMP,
     PRIMARY KEY (site_name, item_id)
 );
 
@@ -387,10 +388,14 @@ CREATE TABLE site_scan_state (
 
 It records the last completed successful check for each subscription site. It
 is updated after a full Venus or WowGirls listing scan returns successfully,
-and is left unchanged when scraping fails. The
-`storm-monitor-explorer` consumer should use `site_scan_state.last_success_at`
-for subscription-site freshness; ManyVids per-video freshness continues to use
-`seen_items.price_checked_at`.
+and is left unchanged when scraping fails. The v5 migration adds
+`seen_items.last_scanned_at`, which is updated for videos returned by each
+successful subscription scan; videos omitted from a scan keep their prior
+timestamp. Updates to the video timestamps and site heartbeat happen in one
+transaction after the new-item dispatch succeeds. `storm-monitor-explorer`
+should use `seen_items.last_scanned_at` for subscription-video freshness and
+`site_scan_state.last_success_at` for collection-level scan freshness.
+ManyVids per-video freshness continues to use `seen_items.price_checked_at`.
 
 ### Domain Types (Pydantic)
 

@@ -462,7 +462,8 @@ async def test_successful_subscription_scan_records_heartbeat(db) -> None:
     site_config = build_site_config("angels_love").model_copy(
         update={"display_name": "angels.love"}
     )
-    site = build_site("angels_love", items=[])
+    item = build_item("angels.love")
+    site = build_site("angels_love", items=[item])
     browser_manager = AsyncMock()
     browser_manager.ensure_authenticated = AsyncMock(return_value=build_context())
 
@@ -477,6 +478,14 @@ async def test_successful_subscription_scan_records_heartbeat(db) -> None:
     )
 
     assert await db.get_site_scan_last_success("angels.love") is not None
+    assert (
+        db.conn.execute(
+            "SELECT last_scanned_at FROM seen_items "
+            "WHERE site_name = ? AND item_id = ?",
+            (item.site_name, item.item_id),
+        ).fetchone()[0]
+        is not None
+    )
 
 
 @pytest.mark.asyncio
@@ -488,8 +497,14 @@ async def test_failed_or_partial_subscription_scan_preserves_heartbeat(db) -> No
     site.get_latest_items.side_effect = RuntimeError("partial listing scan")
     browser_manager = AsyncMock()
     browser_manager.ensure_authenticated = AsyncMock(return_value=build_context())
-    await db.record_site_scan_success("angels.love")
+    item = build_item("angels.love")
+    await db.mark_seen(item)
+    await db.record_subscription_scan_success("angels.love", [item.item_id])
     previous_success = await db.get_site_scan_last_success("angels.love")
+    previous_video_success = db.conn.execute(
+        "SELECT last_scanned_at FROM seen_items WHERE site_name = ? AND item_id = ?",
+        (item.site_name, item.item_id),
+    ).fetchone()[0]
 
     with pytest.raises(RuntimeError, match="partial listing scan"):
         await _check_site(
@@ -503,6 +518,14 @@ async def test_failed_or_partial_subscription_scan_preserves_heartbeat(db) -> No
         )
 
     assert await db.get_site_scan_last_success("angels.love") == previous_success
+    assert (
+        db.conn.execute(
+            "SELECT last_scanned_at FROM seen_items "
+            "WHERE site_name = ? AND item_id = ?",
+            (item.site_name, item.item_id),
+        ).fetchone()[0]
+        == previous_video_success
+    )
 
 
 @pytest.mark.asyncio

@@ -18,9 +18,10 @@ from adult_sub_monitor.pricing import (
 )
 
 logger = logging.getLogger(__name__)
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 V2_SCHEMA_VERSION = 2
 V3_SCHEMA_VERSION = 3
+V4_SCHEMA_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,7 @@ class Database:  # pylint: disable=too-many-instance-attributes
         self.last_migration_summary = self._migrate_to_v2()
         self._migrate_to_v3()
         self._migrate_to_v4()
+        self._migrate_to_v5()
 
     def _ensure_seen_item_metadata_columns(self) -> None:
         existing_columns = {
@@ -203,7 +205,7 @@ class Database:  # pylint: disable=too-many-instance-attributes
 
     def _migrate_to_v4(self) -> None:
         version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-        if version >= SCHEMA_VERSION:
+        if version >= V4_SCHEMA_VERSION:
             return
         self.conn.execute("BEGIN IMMEDIATE")
         try:
@@ -213,9 +215,32 @@ class Database:  # pylint: disable=too-many-instance-attributes
                     last_success_at TIMESTAMP NOT NULL
                 )"""
             )
-            self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self.conn.execute(f"PRAGMA user_version = {V4_SCHEMA_VERSION}")
             self.conn.execute(
                 "INSERT OR IGNORE INTO schema_version (version) VALUES (4)"
+            )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        logger.info("Database migrated to schema v%s", V4_SCHEMA_VERSION)
+
+    def _migrate_to_v5(self) -> None:
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version >= SCHEMA_VERSION:
+            return
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = {
+                row[1] for row in self.conn.execute("PRAGMA table_info(seen_items)")
+            }
+            if "last_scanned_at" not in existing:
+                self.conn.execute(
+                    "ALTER TABLE seen_items ADD COLUMN last_scanned_at TIMESTAMP"
+                )
+            self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self.conn.execute(
+                "INSERT OR IGNORE INTO schema_version (version) VALUES (5)"
             )
             self.conn.commit()
         except Exception:
@@ -632,15 +657,27 @@ class Database:  # pylint: disable=too-many-instance-attributes
             return None
         return datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
 
-    async def record_site_scan_success(self, site_name: str) -> None:
-        self.conn.execute(
-            """INSERT INTO site_scan_state (site_name, last_success_at)
-            VALUES (?, CURRENT_TIMESTAMP)
-            ON CONFLICT (site_name) DO UPDATE SET
-                last_success_at = excluded.last_success_at""",
-            (site_name,),
-        )
-        self.conn.commit()
+    async def record_subscription_scan_success(
+        self, site_name: str, item_ids: Sequence[str]
+    ) -> None:
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            self.conn.executemany(
+                "UPDATE seen_items SET last_scanned_at = CURRENT_TIMESTAMP "
+                "WHERE site_name = ? AND item_id = ?",
+                [(site_name, item_id) for item_id in item_ids],
+            )
+            self.conn.execute(
+                """INSERT INTO site_scan_state (site_name, last_success_at)
+                VALUES (?, CURRENT_TIMESTAMP)
+                ON CONFLICT (site_name) DO UPDATE SET
+                    last_success_at = excluded.last_success_at""",
+                (site_name,),
+            )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
 
     async def get_site_scan_last_success(self, site_name: str) -> datetime | None:
         row = self.conn.execute(

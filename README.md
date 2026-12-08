@@ -103,9 +103,12 @@ retried at the next interval.
 
 Successful checks of Venus and WowGirls subscription sites update the
 `site_scan_state` table with the last completed scan time. Failed scans leave
-the previous value unchanged. `storm-monitor-explorer` should use
-`site_scan_state.last_success_at` as the freshness timestamp for subscription
-sites; per-video ManyVids freshness continues to use `seen_items.price_checked_at`.
+the previous value unchanged. Each video returned by a successful subscription
+scan also gets a `seen_items.last_scanned_at` timestamp; videos omitted from a
+scan keep their previous timestamp. `storm-monitor-explorer` should use
+`last_scanned_at` for subscription-video freshness and
+`site_scan_state.last_success_at` for collection-level scan freshness. ManyVids
+per-video freshness continues to use `seen_items.price_checked_at`.
 
 The `manyvids` config block supports:
 
@@ -122,16 +125,17 @@ is a price drop, then a price below first seen is a historical low. See
 [`docs/DESIGN.md`](docs/DESIGN.md#price-tracking-manyvids) for the rules and
 reference SQL.
 
-Before upgrading to schema v2, v3, or v4, stop the service and back up the database
-outside `data/db/`:
+Before upgrading to schema v2, v3, v4, or v5, stop the service and back up the
+database outside `data/db/`:
 
 ```sh
 sqlite3 data/db/monitor.db ".backup '/some/other/dir/monitor.db.pre-v2'"
 ```
 
 Start the new image and check for the `Database migrated to schema v2`,
-`Database migrated to schema v3`, or `Database migrated to schema v4` log line
-as appropriate. Then run the read-only verification queries in
+`Database migrated to schema v3`, `Database migrated to schema v4`, or
+`Database migrated to schema v5` log line as appropriate. Then run the read-only
+verification queries in
 [`docs/DESIGN.md`](docs/DESIGN.md#price-tracking-manyvids).
 
 Schema v3 removes duplicate `seen_items` rows that used the configured site key
