@@ -921,6 +921,45 @@ async def test_record_subscription_scan_updates_item_and_site_heartbeats(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failing_table", "operation"),
+    [("seen_items", "UPDATE"), ("site_scan_state", "INSERT")],
+)
+async def test_record_subscription_scan_rolls_back_on_error(
+    db: Database, failing_table: str, operation: str
+) -> None:
+    item = build_item(site_name="angels.love")
+    await db.mark_seen(item)
+    old_timestamp = "2000-01-01 00:00:00"
+    db.conn.execute(
+        "UPDATE seen_items SET last_scanned_at = ? WHERE site_name = ? AND item_id = ?",
+        (old_timestamp, item.site_name, item.item_id),
+    )
+    db.conn.execute(
+        "INSERT INTO site_scan_state (site_name, last_success_at) VALUES (?, ?)",
+        (item.site_name, old_timestamp),
+    )
+    db.conn.execute(
+        f"""CREATE TRIGGER fail_scan_heartbeat BEFORE {operation} ON {failing_table}
+        BEGIN
+            SELECT RAISE(ABORT, 'forced scan timestamp failure');
+        END"""
+    )
+    db.conn.commit()
+
+    with pytest.raises(sqlite3.IntegrityError, match="forced scan timestamp failure"):
+        await db.record_subscription_scan_success(item.site_name, [item.item_id])
+
+    scanned_at = db.conn.execute(
+        "SELECT last_scanned_at FROM seen_items WHERE site_name = ? AND item_id = ?",
+        (item.site_name, item.item_id),
+    ).fetchone()[0]
+    site_success = await db.get_site_scan_last_success(item.site_name)
+    assert scanned_at == old_timestamp
+    assert site_success == datetime(2000, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
 async def test_record_price_scan_rolls_back_on_error(db: Database) -> None:
     original = db.conn
 
