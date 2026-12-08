@@ -101,6 +101,21 @@ so 249 of 250 passes (with a WARNING in the log) but 8 of 10 does not, and
 finding more than expected is an error. Failed re-scans write nothing and are
 retried at the next interval.
 
+Successful checks of Venus and WowGirls subscription sites update the
+`site_scan_state` table with the last completed scan time. Failed scans leave
+the previous value unchanged. An empty result from either subscription listing
+is treated as a failed scan, so a login, block, or selector failure cannot
+refresh either timestamp. Each video returned by a successful subscription
+scan also gets a `seen_items.last_scanned_at` timestamp; videos omitted from a
+scan keep their previous timestamp. During the v5 migration, existing
+subscription rows are seeded from `notified_at`, falling back to `first_seen_at`;
+these are historical estimates, not evidence of the most recent scan.
+`storm-monitor-explorer` should use `last_scanned_at` for subscription-video
+freshness and `site_scan_state.last_success_at` for collection-level freshness.
+The site-level timestamp keeps a collection fresh when a successful scan finds
+no new videos. ManyVids per-video freshness continues to use
+`seen_items.price_checked_at`.
+
 The `manyvids` config block supports:
 
 | Key | Default | Purpose |
@@ -116,16 +131,17 @@ is a price drop, then a price below first seen is a historical low. See
 [`docs/DESIGN.md`](docs/DESIGN.md#price-tracking-manyvids) for the rules and
 reference SQL.
 
-Before upgrading to schema v2 or v3, stop the service and back up the database outside
-`data/db/`:
+Before upgrading to schema v2, v3, v4, or v5, stop the service and back up the
+database outside `data/db/`:
 
 ```sh
 sqlite3 data/db/monitor.db ".backup '/some/other/dir/monitor.db.pre-v2'"
 ```
 
-Start the new image and check for the `Database migrated to schema v2` log line
-when upgrading from v1, or `Database migrated to schema v3` when upgrading from
-v2. Then run the read-only verification queries in
+Start the new image and check for the `Database migrated to schema v2`,
+`Database migrated to schema v3`, `Database migrated to schema v4`, or
+`Database migrated to schema v5` log line as appropriate. Then run the read-only
+verification queries in
 [`docs/DESIGN.md`](docs/DESIGN.md#price-tracking-manyvids).
 
 Schema v3 removes duplicate `seen_items` rows that used the configured site key

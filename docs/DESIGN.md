@@ -275,7 +275,10 @@ match any spacing of the same words.
 
 ## Data Model
 
-### SQLite Schema
+### SQLite Schema (current, v5)
+
+This is the complete schema after all migrations have run. Migration-specific
+history and version changes are described below.
 
 ```sql
 CREATE TABLE schema_version (
@@ -294,6 +297,7 @@ CREATE TABLE seen_items (
     price TEXT,
     video_type TEXT,
     creator TEXT,
+    description TEXT,
     first_seen_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     notified_at TIMESTAMP,
     video_id TEXT,
@@ -302,6 +306,7 @@ CREATE TABLE seen_items (
     current_price_cents INTEGER,
     list_price_cents INTEGER,
     price_checked_at TIMESTAMP,
+    last_scanned_at TIMESTAMP,
     PRIMARY KEY (site_name, item_id)
 );
 
@@ -328,6 +333,11 @@ CREATE TABLE price_refresh_state (
     last_attempt_at TIMESTAMP,
     last_error TEXT,
     PRIMARY KEY (site_name, creator_id)
+);
+
+CREATE TABLE site_scan_state (
+    site_name TEXT PRIMARY KEY,
+    last_success_at TIMESTAMP NOT NULL
 );
 
 CREATE TABLE seen_items_merged_duplicates (
@@ -363,7 +373,7 @@ CREATE TABLE failed_notifications (
 
 CREATE INDEX idx_failed_last_attempted ON failed_notifications (last_attempted_at);
 
-PRAGMA user_version = 2;
+PRAGMA user_version = 5;
 ```
 
 The v2 migration classifies ManyVids URLs as `per_video`, backfills numeric
@@ -374,6 +384,32 @@ the earliest non-null `notified_at` is carried to the winner when needed. The
 legacy `item_id` remains the full URL. `idx_seen_items_site_video` enforces
 ManyVids identity by `(site_name, video_id)` while leaving rows without IDs
 unconstrained.
+
+The v3 migration removes duplicate legacy site-name rows. The v4 migration adds
+the table:
+
+```sql
+CREATE TABLE site_scan_state (
+    site_name TEXT PRIMARY KEY,
+    last_success_at TIMESTAMP NOT NULL
+);
+```
+
+It records the last completed successful check for each subscription site. It
+is updated after a full Venus or WowGirls listing scan returns successfully,
+and is left unchanged when scraping fails. The v5 migration adds
+`seen_items.last_scanned_at`, which is updated for videos returned by each
+successful subscription scan; videos omitted from a scan keep their prior
+timestamp. Existing subscription rows are seeded from `notified_at`, falling
+back to `first_seen_at`; this is a historical estimate, not a record of the
+last scan. An empty result from either subscription listing is treated as a
+failed scan because the scrapers do not recognize an explicit valid-empty state;
+it does not advance either timestamp. Updates to the video timestamps and site
+heartbeat happen in one transaction after the new-item dispatch succeeds.
+`storm-monitor-explorer`
+should use `seen_items.last_scanned_at` for subscription-video freshness and
+`site_scan_state.last_success_at` for collection-level scan freshness.
+ManyVids per-video freshness continues to use `seen_items.price_checked_at`.
 
 ### Domain Types (Pydantic)
 

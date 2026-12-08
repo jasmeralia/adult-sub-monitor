@@ -370,11 +370,14 @@ async def test_run_once_runs_each_site_once(mocker, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_dry_run_skips_db_and_notifications(mocker, monkeypatch) -> None:
+@pytest.mark.parametrize("site_type", ["venus_platform", "wowgirls_platform"])
+async def test_dry_run_skips_db_and_notifications(
+    mocker, monkeypatch, site_type
+) -> None:
     monkeypatch.setenv("DRY_RUN", "1")
     monkeypatch.setenv("RUN_ONCE", "1")
     monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook")
-    site_config = build_site_config()
+    site_config = build_site_config().model_copy(update={"type": site_type})
     site = build_site(items=[build_item()])
     db = AsyncMock()
     browser_manager = AsyncMock()
@@ -397,6 +400,7 @@ async def test_dry_run_skips_db_and_notifications(mocker, monkeypatch) -> None:
     await run()
 
     db.mark_seen.assert_not_called()
+    db.record_subscription_scan_success.assert_not_awaited()
     send_video_notification.assert_not_called()
     browser_manager.stop.assert_awaited_once()
 
@@ -404,7 +408,7 @@ async def test_dry_run_skips_db_and_notifications(mocker, monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_per_site_lock_prevents_overlap() -> None:
     site_config = build_site_config()
-    site = build_site(items=[])
+    site = build_site(items=[build_item()])
     db = AsyncMock()
     browser_manager = AsyncMock()
     first_started = asyncio.Event()
@@ -455,6 +459,120 @@ async def test_per_site_lock_prevents_overlap() -> None:
 
     assert call_order == ["first-start", "first-release", "second-start"]
     assert browser_manager.ensure_authenticated.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site_type", ["venus_platform", "wowgirls_platform"])
+async def test_successful_subscription_scan_records_heartbeat(db, site_type) -> None:
+    site_config = build_site_config("angels_love").model_copy(
+        update={"display_name": "angels.love", "type": site_type}
+    )
+    item = build_item("angels.love")
+    site = build_site("angels_love", items=[item])
+    browser_manager = AsyncMock()
+    browser_manager.ensure_authenticated = AsyncMock(return_value=build_context())
+
+    await _check_site(
+        site,
+        site_config,
+        browser_manager,
+        db,
+        "https://discord.example/webhook",
+        False,
+        [],
+    )
+
+    assert await db.get_site_scan_last_success("angels.love") is not None
+    assert (
+        db.conn.execute(
+            "SELECT last_scanned_at FROM seen_items "
+            "WHERE site_name = ? AND item_id = ?",
+            (item.site_name, item.item_id),
+        ).fetchone()[0]
+        is not None
+    )
+
+
+@pytest.mark.asyncio
+async def test_failed_or_partial_subscription_scan_preserves_heartbeat(db) -> None:
+    site_config = build_site_config("angels_love").model_copy(
+        update={"display_name": "angels.love"}
+    )
+    site = build_site("angels_love", items=[])
+    site.get_latest_items.side_effect = RuntimeError("partial listing scan")
+    browser_manager = AsyncMock()
+    browser_manager.ensure_authenticated = AsyncMock(return_value=build_context())
+    item = build_item("angels.love")
+    await db.mark_seen(item)
+    await db.record_subscription_scan_success("angels.love", [item.item_id])
+    previous_success = await db.get_site_scan_last_success("angels.love")
+    previous_video_success = db.conn.execute(
+        "SELECT last_scanned_at FROM seen_items WHERE site_name = ? AND item_id = ?",
+        (item.site_name, item.item_id),
+    ).fetchone()[0]
+
+    with pytest.raises(RuntimeError, match="partial listing scan"):
+        await _check_site(
+            site,
+            site_config,
+            browser_manager,
+            db,
+            "https://discord.example/webhook",
+            False,
+            [],
+        )
+
+    assert await db.get_site_scan_last_success("angels.love") == previous_success
+    assert (
+        db.conn.execute(
+            "SELECT last_scanned_at FROM seen_items "
+            "WHERE site_name = ? AND item_id = ?",
+            (item.site_name, item.item_id),
+        ).fetchone()[0]
+        == previous_video_success
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site_type", ["venus_platform", "wowgirls_platform"])
+async def test_empty_subscription_scan_preserves_heartbeats(db, site_type) -> None:
+    site_config = build_site_config("angels_love").model_copy(
+        update={"display_name": "angels.love", "type": site_type}
+    )
+    site = build_site("angels_love", items=[])
+    browser_manager = AsyncMock()
+    browser_manager.ensure_authenticated = AsyncMock(return_value=build_context())
+
+    item = build_item("angels.love")
+    await db.mark_seen(item)
+    await db.record_subscription_scan_success("angels.love", [item.item_id])
+    previous_site_success = await db.get_site_scan_last_success("angels.love")
+    previous_video_success = db.conn.execute(
+        "SELECT last_scanned_at FROM seen_items WHERE site_name = ? AND item_id = ?",
+        (item.site_name, item.item_id),
+    ).fetchone()[0]
+
+    error_message = "No videos returned from subscription listing"
+    with pytest.raises(RuntimeError, match=error_message):
+        await _check_site(
+            site,
+            site_config,
+            browser_manager,
+            db,
+            "https://discord.example/webhook",
+            False,
+            [],
+        )
+
+    assert await db.get_site_scan_last_success("angels.love") == previous_site_success
+    assert (
+        db.conn.execute(
+            "SELECT last_scanned_at FROM seen_items "
+            "WHERE site_name = ? AND item_id = ?",
+            (item.site_name, item.item_id),
+        ).fetchone()[0]
+        == previous_video_success
+    )
 
 
 @pytest.mark.asyncio
@@ -621,7 +739,7 @@ async def test_notifications_disabled_skips_retry_loop(mocker) -> None:
     site_config = build_site_config().model_copy(
         update={"notifications_enabled": False}
     )
-    site = build_site(items=[])
+    site = build_site(items=[item])
     db = AsyncMock()
     db.get_pending_retries = AsyncMock(return_value=[item])
     browser_manager = AsyncMock()
@@ -681,7 +799,7 @@ async def test_keyword_suppressed_marks_seen_skips_notification(mocker) -> None:
 async def test_keyword_suppressed_skips_retry(mocker) -> None:
     item = build_item()
     site_config = build_site_config()
-    site = build_site(items=[])
+    site = build_site(items=[build_item()])
     db = AsyncMock()
     db.get_pending_retries = AsyncMock(return_value=[item])
     browser_manager = AsyncMock()

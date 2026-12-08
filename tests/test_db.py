@@ -268,11 +268,11 @@ def _create_v1_database(path: Path, rows: list[tuple]) -> None:
     conn.close()
 
 
-def test_fresh_database_is_schema_v3(db: Database) -> None:
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+def test_fresh_database_is_schema_v5(db: Database) -> None:
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 5
     assert {
         row[0] for row in db.conn.execute("SELECT version FROM schema_version")
-    } == {1, 2, 3}
+    } == {1, 2, 3, 4, 5}
     columns = {row[1] for row in db.conn.execute("PRAGMA table_info(seen_items)")}
     assert {
         "video_id",
@@ -281,15 +281,118 @@ def test_fresh_database_is_schema_v3(db: Database) -> None:
         "current_price_cents",
         "list_price_cents",
         "price_checked_at",
+        "last_scanned_at",
     } <= columns
     objects = {row[0] for row in db.conn.execute("SELECT name FROM sqlite_master")}
     assert {
         "price_observations",
         "price_refresh_state",
+        "site_scan_state",
         "seen_items_merged_duplicates",
     } <= objects
     assert {"idx_price_obs_item_time", "idx_seen_items_site_video"} <= objects
     assert db.last_migration_summary == MigrationSummary(0, 0, 0, 0, 0, 0, 0, 0)
+
+
+def test_migration_v4_and_v5_are_idempotent(tmp_path: Path) -> None:
+    path = tmp_path / "schema-v3.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+        INSERT INTO schema_version VALUES (1), (2), (3);
+        PRAGMA user_version = 3;
+        """
+    )
+    conn.close()
+
+    migrated = Database(path)
+    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 5
+    migrated.conn.execute(
+        "INSERT INTO site_scan_state (site_name, last_success_at) "
+        "VALUES ('angels.love', '2026-01-01 00:00:00')"
+    )
+    migrated.conn.commit()
+    migrated.conn.close()
+
+    reopened = Database(path)
+    assert reopened.conn.execute("PRAGMA user_version").fetchone()[0] == 5
+    assert reopened.conn.execute(
+        "SELECT site_name, last_success_at FROM site_scan_state"
+    ).fetchall() == [("angels.love", "2026-01-01 00:00:00")]
+    assert {
+        row[0] for row in reopened.conn.execute("SELECT version FROM schema_version")
+    } == {1, 2, 3, 4, 5}
+    reopened.conn.close()
+
+
+def test_migration_v5_backfills_subscription_timestamps(tmp_path: Path) -> None:
+    path = tmp_path / "schema-v4.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+        INSERT INTO schema_version VALUES (1), (2), (3), (4);
+        CREATE TABLE seen_items (
+            site_name TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            url TEXT NOT NULL,
+            first_seen_at TIMESTAMP,
+            notified_at TIMESTAMP,
+            pricing_model TEXT,
+            PRIMARY KEY (site_name, item_id)
+        );
+        PRAGMA user_version = 4;
+        """
+    )
+    conn.executemany(
+        """INSERT INTO seen_items (
+            site_name, item_id, title, url, first_seen_at, notified_at, pricing_model
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        [
+            (
+                "angels.love",
+                "notified",
+                "Notified video",
+                "https://example.test/notified",
+                "2026-01-01 12:00:00",
+                "2026-01-01 12:00:03",
+                "subscription",
+            ),
+            (
+                "angels.love",
+                "unnotified",
+                "Unnotified video",
+                "https://example.test/unnotified",
+                "2026-01-02 12:00:00",
+                None,
+                "subscription",
+            ),
+            (
+                "ManyVids",
+                "priced",
+                "Priced video",
+                "https://example.test/priced",
+                "2026-01-03 12:00:00",
+                "2026-01-03 12:00:03",
+                "per_video",
+            ),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database(path)
+    assert db.conn.execute(
+        "SELECT site_name, item_id, last_scanned_at FROM seen_items "
+        "ORDER BY site_name, item_id"
+    ).fetchall() == [
+        ("ManyVids", "priced", None),
+        ("angels.love", "notified", "2026-01-01 12:00:03"),
+        ("angels.love", "unnotified", "2026-01-02 12:00:00"),
+    ]
+    db.conn.close()
 
 
 def test_migration_v2_backfills_legacy_rows(tmp_path: Path) -> None:
@@ -467,7 +570,7 @@ def test_migration_v2_is_idempotent_on_reopen(tmp_path: Path) -> None:
         ).fetchall()
         == first_columns
     )
-    assert reopened.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert reopened.conn.execute("PRAGMA user_version").fetchone()[0] == 5
     reopened.conn.close()
 
 
@@ -490,7 +593,7 @@ def test_migration_v2_rolls_back_on_failure(tmp_path: Path) -> None:
     }
     conn.close()
     migrated = Database(path)
-    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 5
     migrated.conn.close()
 
 
@@ -552,12 +655,14 @@ def test_migration_v3_removes_only_duplicate_key_named_rows(tmp_path: Path) -> N
         ("wowgirls", "orphan"),
     ]
     assert failed == [("angels.love", "duplicate")]
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 5
     versions = {row[0] for row in db.conn.execute("SELECT version FROM schema_version")}
     assert versions == {
         1,
         2,
         3,
+        4,
+        5,
     }
     db.conn.close()
 
@@ -771,6 +876,87 @@ async def test_record_price_scan_failure_keeps_last_success(db: Database) -> Non
     assert row[1] == "scan failed"
     await db.record_price_scan_failure("Other", "creator", "first failure")
     assert await db.get_price_refresh_last_success("Other", "creator") is None
+
+
+@pytest.mark.asyncio
+async def test_record_subscription_scan_updates_item_and_site_heartbeats(
+    db: Database,
+) -> None:
+    priced_item = build_item(
+        site_name="ManyVids",
+        video_id="123",
+        pricing_model="per_video",
+        price_cents=999,
+        url="https://www.manyvids.com/Video/123/slug",
+    )
+    await db.mark_seen(priced_item)
+    before = db.conn.execute(
+        "SELECT price_checked_at FROM seen_items WHERE site_name = 'ManyVids'"
+    ).fetchone()[0]
+
+    subscription_item = build_item(site_name="angels.love")
+    await db.mark_seen(subscription_item)
+
+    assert await db.get_site_scan_last_success("angels.love") is None
+    await db.record_subscription_scan_success(
+        "angels.love", [subscription_item.item_id]
+    )
+    first = await db.get_site_scan_last_success("angels.love")
+    assert first is not None
+    scanned_at = db.conn.execute(
+        "SELECT last_scanned_at FROM seen_items "
+        "WHERE site_name = 'angels.love' AND item_id = ?",
+        (subscription_item.item_id,),
+    ).fetchone()[0]
+    assert scanned_at is not None
+    await db.record_subscription_scan_success(
+        "angels.love", [subscription_item.item_id]
+    )
+
+    assert await db.get_site_scan_last_success("angels.love") is not None
+    after = db.conn.execute(
+        "SELECT price_checked_at FROM seen_items WHERE site_name = 'ManyVids'"
+    ).fetchone()[0]
+    assert after == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failing_table", "operation"),
+    [("seen_items", "UPDATE"), ("site_scan_state", "INSERT")],
+)
+async def test_record_subscription_scan_rolls_back_on_error(
+    db: Database, failing_table: str, operation: str
+) -> None:
+    item = build_item(site_name="angels.love")
+    await db.mark_seen(item)
+    old_timestamp = "2000-01-01 00:00:00"
+    db.conn.execute(
+        "UPDATE seen_items SET last_scanned_at = ? WHERE site_name = ? AND item_id = ?",
+        (old_timestamp, item.site_name, item.item_id),
+    )
+    db.conn.execute(
+        "INSERT INTO site_scan_state (site_name, last_success_at) VALUES (?, ?)",
+        (item.site_name, old_timestamp),
+    )
+    db.conn.execute(
+        f"""CREATE TRIGGER fail_scan_heartbeat BEFORE {operation} ON {failing_table}
+        BEGIN
+            SELECT RAISE(ABORT, 'forced scan timestamp failure');
+        END"""
+    )
+    db.conn.commit()
+
+    with pytest.raises(sqlite3.IntegrityError, match="forced scan timestamp failure"):
+        await db.record_subscription_scan_success(item.site_name, [item.item_id])
+
+    scanned_at = db.conn.execute(
+        "SELECT last_scanned_at FROM seen_items WHERE site_name = ? AND item_id = ?",
+        (item.site_name, item.item_id),
+    ).fetchone()[0]
+    site_success = await db.get_site_scan_last_success(item.site_name)
+    assert scanned_at == old_timestamp
+    assert site_success == datetime(2000, 1, 1, tzinfo=UTC)
 
 
 @pytest.mark.asyncio
