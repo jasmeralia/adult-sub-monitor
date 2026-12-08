@@ -308,6 +308,10 @@ async def _check_site(
     lock = _site_locks.setdefault(site.name, asyncio.Lock())
     notifications_enabled = site_config.notifications_enabled
     effective_webhook = _resolve_webhook(site_config, webhook_url)
+    tracks_subscription_scan = site_config.type in {
+        "venus_platform",
+        "wowgirls_platform",
+    }
 
     async with lock:
         logger.info("Checking site %s", site.name)
@@ -318,6 +322,12 @@ async def _check_site(
                 if site_config.listing_url is not None:
                     await page.goto(str(site_config.listing_url))
                 items = await site.get_latest_items(page, db)
+                if tracks_subscription_scan and not items:
+                    raise RuntimeError(
+                        "No videos returned from subscription listing for "
+                        f"{site.name}; "
+                        "scan will not be recorded as successful"
+                    )
                 await _dispatch_new_items(
                     items,
                     site.name,
@@ -327,10 +337,7 @@ async def _check_site(
                     dry_run,
                     keyword_patterns,
                 )
-                if (
-                    site_config.type in {"venus_platform", "wowgirls_platform"}
-                    and not dry_run
-                ):
+                if tracks_subscription_scan and not dry_run:
                     await db.record_subscription_scan_success(
                         site_config.display_name or site_config.name,
                         [item.item_id for item in items],

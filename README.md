@@ -103,15 +103,18 @@ retried at the next interval.
 
 Successful checks of Venus and WowGirls subscription sites update the
 `site_scan_state` table with the last completed scan time. Failed scans leave
-the previous value unchanged. Each video returned by a successful subscription
+the previous value unchanged. An empty result from either subscription listing
+is treated as a failed scan, so a login, block, or selector failure cannot
+refresh either timestamp. Each video returned by a successful subscription
 scan also gets a `seen_items.last_scanned_at` timestamp; videos omitted from a
 scan keep their previous timestamp. During the v5 migration, existing
 subscription rows are seeded from `notified_at`, falling back to `first_seen_at`;
 these are historical estimates, not evidence of the most recent scan.
-`storm-monitor-explorer` should use
-`last_scanned_at` for subscription-video freshness and
-`site_scan_state.last_success_at` for collection-level scan freshness. ManyVids
-per-video freshness continues to use `seen_items.price_checked_at`.
+`storm-monitor-explorer` should use `last_scanned_at` for subscription-video
+freshness and `site_scan_state.last_success_at` for collection-level freshness.
+The site-level timestamp keeps a collection fresh when a successful scan finds
+no new videos. ManyVids per-video freshness continues to use
+`seen_items.price_checked_at`.
 
 The `manyvids` config block supports:
 

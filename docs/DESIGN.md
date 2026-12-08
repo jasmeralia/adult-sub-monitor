@@ -402,8 +402,11 @@ and is left unchanged when scraping fails. The v5 migration adds
 successful subscription scan; videos omitted from a scan keep their prior
 timestamp. Existing subscription rows are seeded from `notified_at`, falling
 back to `first_seen_at`; this is a historical estimate, not a record of the
-last scan. Updates to the video timestamps and site heartbeat happen in one
-transaction after the new-item dispatch succeeds. `storm-monitor-explorer`
+last scan. An empty result from either subscription listing is treated as a
+failed scan because the scrapers do not recognize an explicit valid-empty state;
+it does not advance either timestamp. Updates to the video timestamps and site
+heartbeat happen in one transaction after the new-item dispatch succeeds.
+`storm-monitor-explorer`
 should use `seen_items.last_scanned_at` for subscription-video freshness and
 `site_scan_state.last_success_at` for collection-level scan freshness.
 ManyVids per-video freshness continues to use `seen_items.price_checked_at`.
