@@ -361,11 +361,49 @@ async def test_run_once_runs_each_site_once(mocker, monkeypatch) -> None:
 
     from adult_sub_monitor.main import run
 
-    await run()
+    assert await run() == 0
 
     assert check_site.await_count == 2
     assert [call.args[0] for call in check_site.await_args_list] == sites
     browser_manager.start.assert_awaited_once()
+    browser_manager.stop.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_run_once_continues_after_site_failures_and_returns_failure(
+    mocker, monkeypatch, caplog
+) -> None:
+    monkeypatch.setenv("RUN_ONCE", "1")
+    monkeypatch.setenv("RUN_PRICE_REFRESH", "1")
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook")
+    site_configs = [build_site_config("site_one"), build_site_config("site_two")]
+    sites = [build_site("site_one"), build_site("site_two")]
+    browser_manager = AsyncMock()
+
+    mocker.patch(
+        "adult_sub_monitor.main.load_config",
+        return_value=build_config(site_configs),
+    )
+    mocker.patch("adult_sub_monitor.main.Database")
+    mocker.patch("adult_sub_monitor.main.BrowserManager", return_value=browser_manager)
+    mocker.patch("adult_sub_monitor.main._build_site", side_effect=sites)
+    check_site = mocker.patch(
+        "adult_sub_monitor.main._check_site",
+        new=AsyncMock(side_effect=[RuntimeError("empty listing"), None]),
+    )
+    refresh_prices = mocker.patch(
+        "adult_sub_monitor.main._refresh_site_prices",
+        new=AsyncMock(side_effect=[None, RuntimeError("refresh failed")]),
+    )
+
+    from adult_sub_monitor.main import run
+
+    assert await run() == 1
+
+    assert [call.args[0] for call in check_site.await_args_list] == sites
+    assert [call.args[0] for call in refresh_prices.await_args_list] == sites
+    assert "Failed to check site site_one" in caplog.text
+    assert "Failed to refresh prices for site_two" in caplog.text
     browser_manager.stop.assert_awaited_once()
 
 

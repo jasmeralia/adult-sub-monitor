@@ -363,7 +363,7 @@ async def _check_site(
             await context.close()
 
 
-async def run() -> None:  # pylint: disable=too-many-locals
+async def run() -> int:  # pylint: disable=too-many-locals
     config = load_config(Path(os.environ.get("CONFIG_PATH", "/config/config.yaml")))
 
     logging.basicConfig(level=config.log_level)
@@ -386,27 +386,36 @@ async def run() -> None:  # pylint: disable=too-many-locals
 
     try:
         if run_once:
+            site_failed = False
             for site_config, site in active:
-                await _check_site(
-                    site,
-                    site_config,
-                    browser_manager,
-                    db,
-                    webhook_url,
-                    dry_run,
-                    keyword_patterns,
-                )
-            if os.environ.get("RUN_PRICE_REFRESH") == "1":
-                for site_config, site in active:
-                    await _refresh_site_prices(
+                try:
+                    await _check_site(
                         site,
                         site_config,
                         browser_manager,
                         db,
-                        scraping,
+                        webhook_url,
                         dry_run,
+                        keyword_patterns,
                     )
-            return
+                except Exception:  # pylint: disable=broad-exception-caught
+                    site_failed = True
+                    logger.exception("Failed to check site %s", site.name)
+            if os.environ.get("RUN_PRICE_REFRESH") == "1":
+                for site_config, site in active:
+                    try:
+                        await _refresh_site_prices(
+                            site,
+                            site_config,
+                            browser_manager,
+                            db,
+                            scraping,
+                            dry_run,
+                        )
+                    except Exception:  # pylint: disable=broad-exception-caught
+                        site_failed = True
+                        logger.exception("Failed to refresh prices for %s", site.name)
+            return 1 if site_failed else 0
 
         shutdown_event = asyncio.Event()
         scheduler = AsyncIOScheduler()
@@ -454,5 +463,6 @@ async def run() -> None:  # pylint: disable=too-many-locals
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, handle_sigterm)
         scheduler.start()
         await shutdown_event.wait()
+        return 0
     finally:
         await browser_manager.stop()
