@@ -268,11 +268,11 @@ def _create_v1_database(path: Path, rows: list[tuple]) -> None:
     conn.close()
 
 
-def test_fresh_database_is_schema_v3(db: Database) -> None:
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+def test_fresh_database_is_schema_v4(db: Database) -> None:
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 4
     assert {
         row[0] for row in db.conn.execute("SELECT version FROM schema_version")
-    } == {1, 2, 3}
+    } == {1, 2, 3, 4}
     columns = {row[1] for row in db.conn.execute("PRAGMA table_info(seen_items)")}
     assert {
         "video_id",
@@ -286,10 +286,43 @@ def test_fresh_database_is_schema_v3(db: Database) -> None:
     assert {
         "price_observations",
         "price_refresh_state",
+        "site_scan_state",
         "seen_items_merged_duplicates",
     } <= objects
     assert {"idx_price_obs_item_time", "idx_seen_items_site_video"} <= objects
     assert db.last_migration_summary == MigrationSummary(0, 0, 0, 0, 0, 0, 0, 0)
+
+
+def test_migration_v4_is_idempotent(tmp_path: Path) -> None:
+    path = tmp_path / "schema-v3.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+        INSERT INTO schema_version VALUES (1), (2), (3);
+        PRAGMA user_version = 3;
+        """
+    )
+    conn.close()
+
+    migrated = Database(path)
+    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    migrated.conn.execute(
+        "INSERT INTO site_scan_state (site_name, last_success_at) "
+        "VALUES ('angels.love', '2026-01-01 00:00:00')"
+    )
+    migrated.conn.commit()
+    migrated.conn.close()
+
+    reopened = Database(path)
+    assert reopened.conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert reopened.conn.execute(
+        "SELECT site_name, last_success_at FROM site_scan_state"
+    ).fetchall() == [("angels.love", "2026-01-01 00:00:00")]
+    assert {
+        row[0] for row in reopened.conn.execute("SELECT version FROM schema_version")
+    } == {1, 2, 3, 4}
+    reopened.conn.close()
 
 
 def test_migration_v2_backfills_legacy_rows(tmp_path: Path) -> None:
@@ -467,7 +500,7 @@ def test_migration_v2_is_idempotent_on_reopen(tmp_path: Path) -> None:
         ).fetchall()
         == first_columns
     )
-    assert reopened.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert reopened.conn.execute("PRAGMA user_version").fetchone()[0] == 4
     reopened.conn.close()
 
 
@@ -490,7 +523,7 @@ def test_migration_v2_rolls_back_on_failure(tmp_path: Path) -> None:
     }
     conn.close()
     migrated = Database(path)
-    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert migrated.conn.execute("PRAGMA user_version").fetchone()[0] == 4
     migrated.conn.close()
 
 
@@ -552,12 +585,13 @@ def test_migration_v3_removes_only_duplicate_key_named_rows(tmp_path: Path) -> N
         ("wowgirls", "orphan"),
     ]
     assert failed == [("angels.love", "duplicate")]
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 4
     versions = {row[0] for row in db.conn.execute("SELECT version FROM schema_version")}
     assert versions == {
         1,
         2,
         3,
+        4,
     }
     db.conn.close()
 
@@ -771,6 +805,35 @@ async def test_record_price_scan_failure_keeps_last_success(db: Database) -> Non
     assert row[1] == "scan failed"
     await db.record_price_scan_failure("Other", "creator", "first failure")
     assert await db.get_price_refresh_last_success("Other", "creator") is None
+
+
+@pytest.mark.asyncio
+async def test_record_site_scan_success_updates_only_site_heartbeat(
+    db: Database,
+) -> None:
+    priced_item = build_item(
+        site_name="ManyVids",
+        video_id="123",
+        pricing_model="per_video",
+        price_cents=999,
+        url="https://www.manyvids.com/Video/123/slug",
+    )
+    await db.mark_seen(priced_item)
+    before = db.conn.execute(
+        "SELECT price_checked_at FROM seen_items WHERE site_name = 'ManyVids'"
+    ).fetchone()[0]
+
+    assert await db.get_site_scan_last_success("angels.love") is None
+    await db.record_site_scan_success("angels.love")
+    first = await db.get_site_scan_last_success("angels.love")
+    assert first is not None
+    await db.record_site_scan_success("angels.love")
+
+    assert await db.get_site_scan_last_success("angels.love") is not None
+    after = db.conn.execute(
+        "SELECT price_checked_at FROM seen_items WHERE site_name = 'ManyVids'"
+    ).fetchone()[0]
+    assert after == before
 
 
 @pytest.mark.asyncio

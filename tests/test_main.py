@@ -458,6 +458,54 @@ async def test_per_site_lock_prevents_overlap() -> None:
 
 
 @pytest.mark.asyncio
+async def test_successful_subscription_scan_records_heartbeat(db) -> None:
+    site_config = build_site_config("angels_love").model_copy(
+        update={"display_name": "angels.love"}
+    )
+    site = build_site("angels_love", items=[])
+    browser_manager = AsyncMock()
+    browser_manager.ensure_authenticated = AsyncMock(return_value=build_context())
+
+    await _check_site(
+        site,
+        site_config,
+        browser_manager,
+        db,
+        "https://discord.example/webhook",
+        False,
+        [],
+    )
+
+    assert await db.get_site_scan_last_success("angels.love") is not None
+
+
+@pytest.mark.asyncio
+async def test_failed_or_partial_subscription_scan_preserves_heartbeat(db) -> None:
+    site_config = build_site_config("angels_love").model_copy(
+        update={"display_name": "angels.love"}
+    )
+    site = build_site("angels_love", items=[])
+    site.get_latest_items.side_effect = RuntimeError("partial listing scan")
+    browser_manager = AsyncMock()
+    browser_manager.ensure_authenticated = AsyncMock(return_value=build_context())
+    await db.record_site_scan_success("angels.love")
+    previous_success = await db.get_site_scan_last_success("angels.love")
+
+    with pytest.raises(RuntimeError, match="partial listing scan"):
+        await _check_site(
+            site,
+            site_config,
+            browser_manager,
+            db,
+            "https://discord.example/webhook",
+            False,
+            [],
+        )
+
+    assert await db.get_site_scan_last_success("angels.love") == previous_success
+
+
+@pytest.mark.asyncio
 async def test_new_item_triggers_notification(mocker) -> None:
     item = build_item()
     site_config = build_site_config()

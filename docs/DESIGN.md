@@ -375,6 +375,23 @@ legacy `item_id` remains the full URL. `idx_seen_items_site_video` enforces
 ManyVids identity by `(site_name, video_id)` while leaving rows without IDs
 unconstrained.
 
+The v3 migration removes duplicate legacy site-name rows. The v4 migration adds
+the table:
+
+```sql
+CREATE TABLE site_scan_state (
+    site_name TEXT PRIMARY KEY,
+    last_success_at TIMESTAMP NOT NULL
+);
+```
+
+It records the last completed successful check for each subscription site. It
+is updated after a full Venus or WowGirls listing scan returns successfully,
+and is left unchanged when scraping fails. The
+`storm-monitor-explorer` consumer should use `site_scan_state.last_success_at`
+for subscription-site freshness; ManyVids per-video freshness continues to use
+`seen_items.price_checked_at`.
+
 ### Domain Types (Pydantic)
 
 ```python

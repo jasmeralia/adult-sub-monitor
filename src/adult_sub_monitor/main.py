@@ -318,6 +318,13 @@ async def _check_site(
                 if site_config.listing_url is not None:
                     await page.goto(str(site_config.listing_url))
                 items = await site.get_latest_items(page, db)
+                if (
+                    site_config.type in {"venus_platform", "wowgirls_platform"}
+                    and not dry_run
+                ):
+                    await db.record_site_scan_success(
+                        site_config.display_name or site_config.name
+                    )
 
                 await _dispatch_new_items(
                     items,

@@ -18,8 +18,9 @@ from adult_sub_monitor.pricing import (
 )
 
 logger = logging.getLogger(__name__)
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 V2_SCHEMA_VERSION = 2
+V3_SCHEMA_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,7 @@ class Database:  # pylint: disable=too-many-instance-attributes
         self.conn.commit()
         self.last_migration_summary = self._migrate_to_v2()
         self._migrate_to_v3()
+        self._migrate_to_v4()
 
     def _ensure_seen_item_metadata_columns(self) -> None:
         existing_columns = {
@@ -160,7 +162,7 @@ class Database:  # pylint: disable=too-many-instance-attributes
 
     def _migrate_to_v3(self) -> None:
         version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-        if version >= SCHEMA_VERSION:
+        if version >= V3_SCHEMA_VERSION:
             return
         self.conn.execute("BEGIN IMMEDIATE")
         try:
@@ -189,9 +191,31 @@ class Database:  # pylint: disable=too-many-instance-attributes
                     )""",
                     (key_name, display_name),
                 )
-            self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self.conn.execute(f"PRAGMA user_version = {V3_SCHEMA_VERSION}")
             self.conn.execute(
                 "INSERT OR IGNORE INTO schema_version (version) VALUES (3)"
+            )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        logger.info("Database migrated to schema v%s", V3_SCHEMA_VERSION)
+
+    def _migrate_to_v4(self) -> None:
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version >= SCHEMA_VERSION:
+            return
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.conn.execute(
+                """CREATE TABLE IF NOT EXISTS site_scan_state (
+                    site_name TEXT PRIMARY KEY,
+                    last_success_at TIMESTAMP NOT NULL
+                )"""
+            )
+            self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self.conn.execute(
+                "INSERT OR IGNORE INTO schema_version (version) VALUES (4)"
             )
             self.conn.commit()
         except Exception:
@@ -605,6 +629,25 @@ class Database:  # pylint: disable=too-many-instance-attributes
             (site_name, creator_id),
         ).fetchone()
         if row is None or row[0] is None:
+            return None
+        return datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+
+    async def record_site_scan_success(self, site_name: str) -> None:
+        self.conn.execute(
+            """INSERT INTO site_scan_state (site_name, last_success_at)
+            VALUES (?, CURRENT_TIMESTAMP)
+            ON CONFLICT (site_name) DO UPDATE SET
+                last_success_at = excluded.last_success_at""",
+            (site_name,),
+        )
+        self.conn.commit()
+
+    async def get_site_scan_last_success(self, site_name: str) -> datetime | None:
+        row = self.conn.execute(
+            "SELECT last_success_at FROM site_scan_state WHERE site_name = ?",
+            (site_name,),
+        ).fetchone()
+        if row is None:
             return None
         return datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
 
