@@ -275,7 +275,10 @@ match any spacing of the same words.
 
 ## Data Model
 
-### SQLite Schema
+### SQLite Schema (current, v5)
+
+This is the complete schema after all migrations have run. Migration-specific
+history and version changes are described below.
 
 ```sql
 CREATE TABLE schema_version (
@@ -294,6 +297,7 @@ CREATE TABLE seen_items (
     price TEXT,
     video_type TEXT,
     creator TEXT,
+    description TEXT,
     first_seen_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     notified_at TIMESTAMP,
     video_id TEXT,
@@ -331,6 +335,11 @@ CREATE TABLE price_refresh_state (
     PRIMARY KEY (site_name, creator_id)
 );
 
+CREATE TABLE site_scan_state (
+    site_name TEXT PRIMARY KEY,
+    last_success_at TIMESTAMP NOT NULL
+);
+
 CREATE TABLE seen_items_merged_duplicates (
     site_name TEXT NOT NULL,
     item_id TEXT NOT NULL,
@@ -364,7 +373,7 @@ CREATE TABLE failed_notifications (
 
 CREATE INDEX idx_failed_last_attempted ON failed_notifications (last_attempted_at);
 
-PRAGMA user_version = 2;
+PRAGMA user_version = 5;
 ```
 
 The v2 migration classifies ManyVids URLs as `per_video`, backfills numeric
