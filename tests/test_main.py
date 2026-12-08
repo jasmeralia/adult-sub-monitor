@@ -370,11 +370,14 @@ async def test_run_once_runs_each_site_once(mocker, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_dry_run_skips_db_and_notifications(mocker, monkeypatch) -> None:
+@pytest.mark.parametrize("site_type", ["venus_platform", "wowgirls_platform"])
+async def test_dry_run_skips_db_and_notifications(
+    mocker, monkeypatch, site_type
+) -> None:
     monkeypatch.setenv("DRY_RUN", "1")
     monkeypatch.setenv("RUN_ONCE", "1")
     monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.example/webhook")
-    site_config = build_site_config()
+    site_config = build_site_config().model_copy(update={"type": site_type})
     site = build_site(items=[build_item()])
     db = AsyncMock()
     browser_manager = AsyncMock()
@@ -397,6 +400,7 @@ async def test_dry_run_skips_db_and_notifications(mocker, monkeypatch) -> None:
     await run()
 
     db.mark_seen.assert_not_called()
+    db.record_subscription_scan_success.assert_not_awaited()
     send_video_notification.assert_not_called()
     browser_manager.stop.assert_awaited_once()
 
@@ -458,9 +462,10 @@ async def test_per_site_lock_prevents_overlap() -> None:
 
 
 @pytest.mark.asyncio
-async def test_successful_subscription_scan_records_heartbeat(db) -> None:
+@pytest.mark.parametrize("site_type", ["venus_platform", "wowgirls_platform"])
+async def test_successful_subscription_scan_records_heartbeat(db, site_type) -> None:
     site_config = build_site_config("angels_love").model_copy(
-        update={"display_name": "angels.love"}
+        update={"display_name": "angels.love", "type": site_type}
     )
     item = build_item("angels.love")
     site = build_site("angels_love", items=[item])
