@@ -391,7 +391,9 @@ is updated after a full Venus or WowGirls listing scan returns successfully,
 and is left unchanged when scraping fails. The v5 migration adds
 `seen_items.last_scanned_at`, which is updated for videos returned by each
 successful subscription scan; videos omitted from a scan keep their prior
-timestamp. Updates to the video timestamps and site heartbeat happen in one
+timestamp. Existing subscription rows are seeded from `notified_at`, falling
+back to `first_seen_at`; this is a historical estimate, not a record of the
+last scan. Updates to the video timestamps and site heartbeat happen in one
 transaction after the new-item dispatch succeeds. `storm-monitor-explorer`
 should use `seen_items.last_scanned_at` for subscription-video freshness and
 `site_scan_state.last_success_at` for collection-level scan freshness.

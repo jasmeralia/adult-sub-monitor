@@ -238,6 +238,16 @@ class Database:  # pylint: disable=too-many-instance-attributes
                 self.conn.execute(
                     "ALTER TABLE seen_items ADD COLUMN last_scanned_at TIMESTAMP"
                 )
+            pricing_filter = (
+                "AND COALESCE(pricing_model, 'subscription') = 'subscription'"
+                if "pricing_model" in existing
+                else ""
+            )
+            self.conn.execute(
+                "UPDATE seen_items "
+                "SET last_scanned_at = COALESCE(notified_at, first_seen_at) "
+                f"WHERE last_scanned_at IS NULL {pricing_filter}"
+            )
             self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             self.conn.execute(
                 "INSERT OR IGNORE INTO schema_version (version) VALUES (5)"

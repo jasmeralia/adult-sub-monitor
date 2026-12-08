@@ -326,6 +326,75 @@ def test_migration_v4_and_v5_are_idempotent(tmp_path: Path) -> None:
     reopened.conn.close()
 
 
+def test_migration_v5_backfills_subscription_timestamps(tmp_path: Path) -> None:
+    path = tmp_path / "schema-v4.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+        INSERT INTO schema_version VALUES (1), (2), (3), (4);
+        CREATE TABLE seen_items (
+            site_name TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            url TEXT NOT NULL,
+            first_seen_at TIMESTAMP,
+            notified_at TIMESTAMP,
+            pricing_model TEXT,
+            PRIMARY KEY (site_name, item_id)
+        );
+        PRAGMA user_version = 4;
+        """
+    )
+    conn.executemany(
+        """INSERT INTO seen_items (
+            site_name, item_id, title, url, first_seen_at, notified_at, pricing_model
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        [
+            (
+                "angels.love",
+                "notified",
+                "Notified video",
+                "https://example.test/notified",
+                "2026-01-01 12:00:00",
+                "2026-01-01 12:00:03",
+                "subscription",
+            ),
+            (
+                "angels.love",
+                "unnotified",
+                "Unnotified video",
+                "https://example.test/unnotified",
+                "2026-01-02 12:00:00",
+                None,
+                "subscription",
+            ),
+            (
+                "ManyVids",
+                "priced",
+                "Priced video",
+                "https://example.test/priced",
+                "2026-01-03 12:00:00",
+                "2026-01-03 12:00:03",
+                "per_video",
+            ),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database(path)
+    assert db.conn.execute(
+        "SELECT site_name, item_id, last_scanned_at FROM seen_items "
+        "ORDER BY site_name, item_id"
+    ).fetchall() == [
+        ("ManyVids", "priced", None),
+        ("angels.love", "notified", "2026-01-01 12:00:03"),
+        ("angels.love", "unnotified", "2026-01-02 12:00:00"),
+    ]
+    db.conn.close()
+
+
 def test_migration_v2_backfills_legacy_rows(tmp_path: Path) -> None:
     path = tmp_path / "legacy.db"
     rows = [
