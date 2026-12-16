@@ -1,6 +1,6 @@
 # Tag must match the exact "playwright" pip version pinned in pyproject.toml —
 # this image's bundled browser binaries only work with that same release.
-FROM mcr.microsoft.com/playwright/python:v1.65.3-noble
+FROM mcr.microsoft.com/playwright/python:v1.66.0-noble
 
 WORKDIR /app
 
