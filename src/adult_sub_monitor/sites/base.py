@@ -39,7 +39,6 @@ class BaseSite(ABC):
         self, _page: Page, _db: "Database", *, dry_run: bool = False
     ) -> None:
         del dry_run
-        return None
 
     async def is_logged_in(self, _page: Page) -> bool:
         return True
